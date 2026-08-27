@@ -71,8 +71,16 @@ function AppRoutes() {
   );
 }
 
+type MachineStatus = {
+  activated: boolean;
+  displayId?: string;
+  reason?: "expired" | "invalid";
+  plan?: string;
+  daysLeft?: number;
+};
+
 function ActivationGate({ children }: { children: React.ReactNode }) {
-  const [status, setStatus] = useState<{ activated: boolean; displayId?: string } | null>(null);
+  const [status, setStatus] = useState<MachineStatus | null>(null);
 
   useEffect(() => {
     const api = (window as any).electronAPI;
@@ -81,7 +89,7 @@ function ActivationGate({ children }: { children: React.ReactNode }) {
       setStatus({ activated: true });
       return;
     }
-    api.getMachineStatus().then((s: any) => setStatus(s));
+    api.getMachineStatus().then((s: MachineStatus) => setStatus(s));
   }, []);
 
   if (!status) return null; // Loading
@@ -90,6 +98,7 @@ function ActivationGate({ children }: { children: React.ReactNode }) {
     return (
       <Activation
         displayId={status.displayId}
+        reason={status.reason}
         onActivated={() => setStatus({ activated: true })}
       />
     );

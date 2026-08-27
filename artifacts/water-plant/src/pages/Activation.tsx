@@ -7,10 +7,11 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 
 type Props = {
   displayId: string;
+  reason?: "expired" | "invalid";
   onActivated: () => void;
 };
 
-export default function Activation({ displayId, onActivated }: Props) {
+export default function Activation({ displayId, reason, onActivated }: Props) {
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -54,6 +55,17 @@ export default function Activation({ displayId, onActivated }: Props) {
           <h1 className="text-2xl font-bold text-gray-900">Water Plant Manager</h1>
           <p className="text-sm text-gray-500 mt-1">Software Activation</p>
         </div>
+
+        {/* Trial expired / invalid notice */}
+        {reason === "expired" && (
+          <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Aap ka trial khatam ho chuka hai. App jari rakhne ke liye lifetime activation
+              code darj karein. Code hasil karne ke liye Devoria Tech se rabta karein.
+            </span>
+          </div>
+        )}
 
         {/* Machine ID */}
         <Card>

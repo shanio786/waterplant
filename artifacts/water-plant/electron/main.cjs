@@ -28,22 +28,49 @@ if (!isDev) {
 const SECRET_KEY = "DEVORIA-TECH-WPM-2026-SECRET-XK9";
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─── Activation Plans ────────────────────────────────────────────────────────
+// The plan token is baked into the activation code, so a TRIAL code and a
+// LIFETIME code for the same machine are different strings and cannot be swapped.
+//   days: 0  → never expires (lifetime)
+//   days: N  → expires N days after activation
+const PLANS = {
+  LIFETIME: { days: 0 },
+  TRIAL3: { days: 3 },
+};
+const PLAN_ORDER = ["LIFETIME", "TRIAL3"]; // check lifetime first
+// Small tolerance (ms) so normal NTP time corrections aren't seen as tampering.
+const CLOCK_SKEW_MS = 60 * 1000;
+// ─────────────────────────────────────────────────────────────────────────────
+
 // ─── Machine ID Generation ───────────────────────────────────────────────────
+// Uses only STABLE hardware traits so the ID doesn't change when the PC is
+// renamed, a VPN/USB-WiFi/VM adapter comes and goes, etc. Virtual and
+// locally-administered MAC addresses are filtered out.
+function isVirtualMac(mac) {
+  if (!mac || mac === "00:00:00:00:00:00") return true;
+  const firstOctet = parseInt(mac.split(":")[0], 16);
+  // Locally-administered bit (0x02) set → usually VPN / virtual / randomised.
+  if (!Number.isNaN(firstOctet) && (firstOctet & 0x02)) return true;
+  return false;
+}
+
 function getRawMachineId() {
   const interfaces = os.networkInterfaces();
   const macs = [];
   for (const iface of Object.values(interfaces)) {
     for (const info of iface) {
-      if (!info.internal && info.mac && info.mac !== "00:00:00:00:00:00") {
-        macs.push(info.mac);
+      if (!info.internal && info.mac && !isVirtualMac(info.mac)) {
+        macs.push(info.mac.toLowerCase());
       }
     }
   }
   macs.sort();
+  // Only the single most-stable (lowest) physical MAC — adding/removing other
+  // adapters no longer changes the fingerprint.
+  const primaryMac = macs[0] || "";
   const raw = [
-    os.hostname(),
     os.cpus()[0]?.model || "",
-    macs.join(","),
+    primaryMac,
     os.platform(),
     os.arch(),
   ].join("|");
@@ -55,16 +82,33 @@ function formatId(hash) {
   return hash.slice(0, 16).match(/.{4}/g).join("-");
 }
 
-// Generate expected activation code from machine ID
-function generateActivationCode(machineId) {
+// Generate expected activation code from machine ID + plan token.
+function generateActivationCode(machineId, plan) {
   return crypto
     .createHmac("sha256", SECRET_KEY)
-    .update(machineId)
+    .update(`${machineId}|${plan}`)
     .digest("hex")
     .toUpperCase()
     .slice(0, 16)
     .match(/.{4}/g)
     .join("-");
+}
+
+// Normalise a code (or expected code) to 16 bare uppercase chars for comparison.
+function normalizeCode(code) {
+  return (code || "").replace(/[-\s]/g, "").toUpperCase().slice(0, 16);
+}
+
+// Return the plan token whose code matches the input, or null.
+function matchPlan(idForCode, inputCode) {
+  const input = normalizeCode(inputCode);
+  if (input.length < 16) return null;
+  for (const plan of PLAN_ORDER) {
+    if (input === normalizeCode(generateActivationCode(idForCode, plan))) {
+      return plan;
+    }
+  }
+  return null;
 }
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -83,37 +127,63 @@ function readLicense() {
   }
 }
 
-function saveLicense(machineId, code) {
-  fs.writeFileSync(
-    getLicensePath(),
-    JSON.stringify({ machineId, code, activatedAt: new Date().toISOString() }),
-    "utf8"
-  );
+function saveLicense(data) {
+  fs.writeFileSync(getLicensePath(), JSON.stringify(data), "utf8");
 }
 
 function checkActivation() {
-  if (isDev) return { activated: true }; // Skip in dev
+  // Bypass only in a real (unpackaged) dev run — a shipped .exe can't be
+  // unlocked just by setting NODE_ENV=development.
+  if (isDev && !app.isPackaged) return { activated: true };
 
   const rawId = getRawMachineId();
   const displayId = formatId(rawId);
+  const idForCode = displayId.replace(/-/g, "");
   const license = readLicense();
 
   if (!license) {
     return { activated: false, rawId, displayId };
   }
 
-  // Verify the saved code is correct for this machine
-  const idForCode = displayId.replace(/-/g, "");
-  const expected = generateActivationCode(idForCode);
-  const savedNormalized = (license.code || "").replace(/-/g, "").toUpperCase().slice(0, 16);
-  const expectedNormalized = expected.replace(/-/g, "");
-
-  if (savedNormalized === expectedNormalized) {
-    return { activated: true, rawId, displayId };
+  // 1) Re-derive the code for the stored plan. This fails if the license was
+  //    copied to another machine (different machine ID) or hand-edited.
+  const plan = PLANS[license.plan] ? license.plan : null;
+  if (!plan) {
+    return { activated: false, rawId, displayId, reason: "invalid" };
+  }
+  const expected = normalizeCode(generateActivationCode(idForCode, plan));
+  if (normalizeCode(license.code) !== expected) {
+    return { activated: false, rawId, displayId, reason: "invalid" };
   }
 
-  // Machine changed or tampered — invalid
-  return { activated: false, rawId, displayId };
+  // 2) Lifetime → always valid.
+  if (PLANS[plan].days === 0) {
+    return { activated: true, rawId, displayId, plan };
+  }
+
+  // 3) Trial → enforce expiry + detect clock roll-back.
+  const now = Date.now();
+  const expiresAt = Number(license.expiresAt) || 0;
+  const lastSeen = Number(license.lastSeen) || 0;
+
+  // Clock pushed back beyond tolerance → treat trial as finished.
+  if (lastSeen && now < lastSeen - CLOCK_SKEW_MS) {
+    return { activated: false, rawId, displayId, plan, reason: "expired" };
+  }
+
+  if (now >= expiresAt) {
+    return { activated: false, rawId, displayId, plan, reason: "expired" };
+  }
+
+  // Still valid — advance the tamper-detection watermark.
+  const newLastSeen = Math.max(now, lastSeen);
+  try {
+    saveLicense({ ...license, lastSeen: newLastSeen });
+  } catch {
+    /* non-fatal */
+  }
+  const daysLeft = Math.max(0, Math.ceil((expiresAt - now) / 86400000));
+  return { activated: true, rawId, displayId, plan, expiresAt, daysLeft };
 }
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -176,17 +246,39 @@ ipcMain.handle("submit-activation", (_event, inputCode) => {
   if (!activationStatus.displayId) return { success: false, message: "Machine ID not available" };
 
   const idForCode = activationStatus.displayId.replace(/-/g, "");
-  const expected = generateActivationCode(idForCode);
-  const inputNorm = (inputCode || "").replace(/[-\s]/g, "").toUpperCase().slice(0, 16);
-  const expectedNorm = expected.replace(/-/g, "");
+  const plan = matchPlan(idForCode, inputCode);
 
-  if (inputNorm === expectedNorm) {
-    saveLicense(activationStatus.rawId, inputCode);
-    activationStatus = { ...activationStatus, activated: true };
-    return { success: true };
+  if (!plan) {
+    return { success: false, message: "Invalid activation code. Please contact Devoria Tech." };
   }
 
-  return { success: false, message: "Invalid activation code. Please contact Devoria Tech." };
+  const now = Date.now();
+  const days = PLANS[plan].days;
+  const license = {
+    machineId: activationStatus.rawId,
+    code: inputCode,
+    plan,
+    activatedAt: now,
+    lastSeen: now,
+    expiresAt: days > 0 ? now + days * 86400000 : null,
+  };
+
+  try {
+    saveLicense(license);
+  } catch (e) {
+    return { success: false, message: "Could not save activation. Please run as administrator." };
+  }
+
+  const daysLeft = days > 0 ? days : undefined;
+  activationStatus = {
+    ...activationStatus,
+    activated: true,
+    plan,
+    expiresAt: license.expiresAt,
+    daysLeft,
+    reason: undefined,
+  };
+  return { success: true, plan, daysLeft };
 });
 // ─────────────────────────────────────────────────────────────────────────────
 
