@@ -18,6 +18,9 @@ win:
     - target: nsis
       arch:
         - x64
+    - target: portable
+      arch:
+        - x64
   icon: public/icon.png
   requestedExecutionLevel: asInvoker
 
@@ -29,6 +32,9 @@ nsis:
   runAfterFinish: true
   shortcutName: "Water Plant Manager"
   artifactName: "Water Plant Manager Setup.exe"
+
+portable:
+  artifactName: "Water Plant Manager Portable.exe"
 
 mac:
   target: dmg
