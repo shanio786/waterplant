@@ -83,6 +83,7 @@ const navItems: NavItem[] = [
     icon: Settings,
     roles: ["dev", "admin"],
     children: [
+      { label: "License / Activation", href: "/settings/license", roles: ["dev"] },
       { label: "Business Info", href: "/settings/business", roles: ["dev"] },
       { label: "Users", href: "/settings/users", roles: ["dev"] },
       { label: "Permissions", href: "/settings/permissions", roles: ["dev"] },

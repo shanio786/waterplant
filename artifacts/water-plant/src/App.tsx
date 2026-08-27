@@ -30,6 +30,7 @@ import BusinessSettings from "@/pages/settings/BusinessSettings";
 import UsersPage from "@/pages/settings/Users";
 import BackupRestore from "@/pages/settings/BackupRestore";
 import Permissions from "@/pages/settings/Permissions";
+import License from "@/pages/settings/License";
 import Layout from "@/components/Layout";
 import NotFound from "@/pages/not-found";
 
@@ -66,6 +67,7 @@ function AppRoutes() {
         <Route path="/settings/users" component={UsersPage} />
         <Route path="/settings/backup" component={BackupRestore} />
         <Route path="/settings/permissions" component={Permissions} />
+        <Route path="/settings/license" component={License} />
         <Route component={NotFound} />
       </Switch>
     </Layout>
