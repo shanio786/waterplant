@@ -1,0 +1,9 @@
+{
+  "_readme": "Har customer ke liye yeh file edit karein, PHIR app build karein (electron:build:win). Yeh values bill/invoice par aayengi aur customer inhe change NAHI kar sakega. devPassword aap ka master (Developer) login password hai — customer ko na dein. devPassword khaali chhodne par default 'dev123' rahega.",
+  "companyName": "Water Plant",
+  "phone": "",
+  "address": "",
+  "city": "",
+  "footerNote": "Thank you for your business!",
+  "devPassword": ""
+}

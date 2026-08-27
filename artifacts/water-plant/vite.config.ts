@@ -2,7 +2,45 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
+import fs from "fs";
+import crypto from "crypto";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
+
+// ─── Per-customer company config (baked into the build) ──────────────────────
+// Read company.config.json at build time. The plaintext devPassword NEVER
+// enters the bundle — only its SHA-256 hash is injected — so the app cannot
+// leak it. These values seed the DB and cannot be changed by the customer.
+function loadCompanyConfig() {
+  const defaults = {
+    companyName: "Water Plant",
+    phone: "",
+    address: "",
+    city: "",
+    footerNote: "Thank you for your business!",
+  };
+  try {
+    const raw = fs.readFileSync(
+      path.resolve(import.meta.dirname, "company.config.json"),
+      "utf8",
+    );
+    const cfg = JSON.parse(raw);
+    const merged = { ...defaults, ...cfg };
+    const devPasswordHash = merged.devPassword
+      ? crypto.createHash("sha256").update(String(merged.devPassword)).digest("hex")
+      : null;
+    return {
+      companyName: merged.companyName,
+      phone: merged.phone,
+      address: merged.address,
+      city: merged.city,
+      footerNote: merged.footerNote,
+      devPasswordHash,
+    };
+  } catch {
+    return { ...defaults, devPasswordHash: null };
+  }
+}
+const companyConfig = loadCompanyConfig();
 
 const isElectronBuild = process.env.ELECTRON_BUILD === "true";
 const rawPort = process.env.PORT;
@@ -28,6 +66,9 @@ if (!isElectronBuild && !basePath) {
 
 export default defineConfig({
   base: isElectronBuild ? "./" : (basePath ?? "/"),
+  define: {
+    __COMPANY_CONFIG__: JSON.stringify(companyConfig),
+  },
   plugins: [
     react(),
     tailwindcss(),

@@ -16,6 +16,36 @@ import type {
 } from './types';
 import { hashPassword } from './auth';
 
+// Company details + master password baked in at build time (company.config.json).
+// Falls back to defaults when not injected (e.g. plain web preview).
+const COMPANY =
+  typeof __COMPANY_CONFIG__ !== "undefined" && __COMPANY_CONFIG__
+    ? __COMPANY_CONFIG__
+    : {
+        companyName: "Water Plant",
+        phone: "",
+        address: "",
+        city: "",
+        footerNote: "Thank you for your business!",
+        devPasswordHash: null as string | null,
+      };
+
+async function seedDevUser(usersTable: any, now: string) {
+  const passwordHash = COMPANY.devPasswordHash || (await hashPassword("dev123"));
+  await usersTable.add({ username: "dev", passwordHash, role: "dev", name: "Developer", createdAt: now });
+}
+
+function newBusinessSettings(now: string) {
+  return {
+    companyName: COMPANY.companyName,
+    phone: COMPANY.phone,
+    address: COMPANY.address,
+    city: COMPANY.city,
+    footerNote: COMPANY.footerNote,
+    updatedAt: now,
+  };
+}
+
 const DEFAULT_PRODUCTS = [
   { name: '500 ml Bottle', unit: '500ml', sellingPrice: 30, costPrice: 15, labelsPerUnit: 1, capsPerUnit: 1, category: 'water_bottle' as const, bottleSize: '500ml' as const, requiresFilling: true, isDefault: true, isActive: true },
   { name: '1.5 Liter Bottle', unit: '1.5L', sellingPrice: 60, costPrice: 30, labelsPerUnit: 1, capsPerUnit: 1, category: 'water_bottle' as const, bottleSize: '1.5L' as const, requiresFilling: true, isDefault: true, isActive: true },
@@ -74,12 +104,11 @@ export class WaterPlantDB extends Dexie {
         }
         const userCount = await tx.table('users').count();
         if (userCount === 0) {
-          const devHash = await hashPassword('dev123');
-          await tx.table('users').add({ username: 'dev', passwordHash: devHash, role: 'dev', name: 'Developer', createdAt: now });
+          await seedDevUser(tx.table('users'), now);
         }
         const settingsCount = await tx.table('businessSettings').count();
         if (settingsCount === 0) {
-          await tx.table('businessSettings').add({ companyName: 'Water Plant', phone: '', address: '', city: '', footerNote: 'Thank you for your business!', updatedAt: now });
+          await tx.table('businessSettings').add(newBusinessSettings(now));
         }
       });
 
@@ -186,10 +215,9 @@ export class WaterPlantDB extends Dexie {
 
     this.on('populate', async () => {
       const now = new Date().toISOString();
-      const devHash = await hashPassword('dev123');
 
-      await this.users.add({ username: 'dev', passwordHash: devHash, role: 'dev', name: 'Developer', createdAt: now });
-      await this.businessSettings.add({ companyName: 'Water Plant', phone: '', address: '', city: '', footerNote: 'Thank you for your business!', updatedAt: now });
+      await seedDevUser(this.users, now);
+      await this.businessSettings.add(newBusinessSettings(now));
       await this.products.bulkAdd(DEFAULT_PRODUCTS.map((p) => ({ ...p, createdAt: now })));
     });
   }

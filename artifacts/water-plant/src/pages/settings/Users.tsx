@@ -16,7 +16,7 @@ import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/auth";
 import { USER_ROLES } from "@/lib/types";
 import type { UserRole } from "@/lib/types";
-import { Plus, Trash2, Users, Lock, ShieldCheck } from "lucide-react";
+import { Plus, Trash2, Users, Lock, ShieldCheck, KeyRound } from "lucide-react";
 
 const schema = z.object({
   name: z.string().min(1, "Name required"),
@@ -37,8 +37,32 @@ export default function UsersPage() {
   const { user: currentUser } = useAuth();
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [pwUserId, setPwUserId] = useState<number | null>(null);
+  const [pwUserName, setPwUserName] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [pwError, setPwError] = useState("");
 
   const users = useLiveQuery(() => db.users.toArray(), []);
+
+  function openChangePassword(id: number, name: string) {
+    setPwUserId(id);
+    setPwUserName(name);
+    setNewPassword("");
+    setPwError("");
+  }
+
+  async function saveNewPassword() {
+    if (newPassword.length < 4) {
+      setPwError("Password min 4 characters");
+      return;
+    }
+    if (pwUserId == null) return;
+    const hash = await hashPassword(newPassword);
+    await db.users.update(pwUserId, { passwordHash: hash });
+    toast({ title: "Password changed", description: `${pwUserName} ka naya password set ho gaya` });
+    setPwUserId(null);
+    setNewPassword("");
+  }
 
   const form = useForm<FormData>({
     resolver: zodResolver(schema),
@@ -114,17 +138,29 @@ export default function UsersPage() {
                   <Badge variant="outline" className="text-xs">You</Badge>
                 )}
               </div>
-              {u.id !== currentUser?.userId && (
+              <div className="flex items-center gap-1">
                 <Button
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8"
-                  onClick={() => deleteUser(u.id!)}
-                  data-testid={`button-delete-user-${u.id}`}
+                  onClick={() => openChangePassword(u.id!, u.name)}
+                  data-testid={`button-password-user-${u.id}`}
+                  title="Change password"
                 >
-                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                  <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
                 </Button>
-              )}
+                {u.id !== currentUser?.userId && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8"
+                    onClick={() => deleteUser(u.id!)}
+                    data-testid={`button-delete-user-${u.id}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                  </Button>
+                )}
+              </div>
             </CardContent>
           </Card>
         ))}
@@ -177,6 +213,31 @@ export default function UsersPage() {
               <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pwUserId != null} onOpenChange={(o) => { if (!o) setPwUserId(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Change Password — {pwUserName}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>New Password</Label>
+              <Input
+                type="password"
+                placeholder="Min 4 characters"
+                value={newPassword}
+                onChange={(e) => { setNewPassword(e.target.value); setPwError(""); }}
+                data-testid="input-new-password"
+              />
+              {pwError && <p className="text-xs text-destructive">{pwError}</p>}
+            </div>
+            <div className="flex gap-2 pt-1">
+              <Button className="flex-1" onClick={saveNewPassword} data-testid="button-save-password">Save Password</Button>
+              <Button type="button" variant="outline" onClick={() => setPwUserId(null)}>Cancel</Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
