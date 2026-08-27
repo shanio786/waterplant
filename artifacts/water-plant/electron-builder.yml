@@ -15,14 +15,20 @@ files:
 
 win:
   target:
-    - target: portable
+    - target: nsis
       arch:
         - x64
   icon: public/icon.png
   requestedExecutionLevel: asInvoker
 
-portable:
-  artifactName: "Water Plant Manager.exe"
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  runAfterFinish: true
+  shortcutName: "Water Plant Manager"
+  artifactName: "Water Plant Manager Setup.exe"
 
 mac:
   target: dmg

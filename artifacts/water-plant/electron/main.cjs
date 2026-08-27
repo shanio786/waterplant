@@ -7,15 +7,12 @@ const crypto = require("crypto");
 const isDev = process.env.NODE_ENV === "development";
 
 // ─── Portable Data Folder (next to EXE) ──────────────────────────────────────
-// electron-builder portable apps extract to TEMP — use PORTABLE_EXECUTABLE_DIR
-// to get the real folder where the .exe was double-clicked from.
-if (!isDev) {
+// ONLY for the portable build (PORTABLE_EXECUTABLE_DIR is set by the portable
+// wrapper). The installed (NSIS) build keeps its data in the standard AppData
+// location so updates/re-installs never lose the customer's data.
+if (!isDev && process.env.PORTABLE_EXECUTABLE_DIR) {
   try {
-    const exeDir =
-      process.env.PORTABLE_EXECUTABLE_DIR ||   // set by electron-builder portable wrapper
-      path.dirname(process.execPath) ||         // fallback
-      path.dirname(app.getPath("exe"));
-    const dataDir = path.join(exeDir, "WaterPlantData");
+    const dataDir = path.join(process.env.PORTABLE_EXECUTABLE_DIR, "WaterPlantData");
     if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
     app.setPath("userData", dataDir);
   } catch (e) {
