@@ -198,8 +198,15 @@ export class WaterPlantDB extends Dexie {
 export const db = new WaterPlantDB();
 
 export async function generateInvoiceNumber(): Promise<string> {
-  const count = await db.invoices.count();
   const year = new Date().getFullYear();
-  const num = String(count + 1).padStart(4, '0');
-  return `INV-${year}-${num}`;
+  const prefix = `INV-${year}-`;
+  // Use the highest existing number for this year (not the count) so deleting
+  // an old invoice can never produce a duplicate number.
+  const existing = await db.invoices.where('invoiceNumber').startsWith(prefix).toArray();
+  let max = 0;
+  for (const inv of existing) {
+    const n = parseInt(inv.invoiceNumber.slice(prefix.length), 10);
+    if (!Number.isNaN(n) && n > max) max = n;
+  }
+  return `${prefix}${String(max + 1).padStart(4, '0')}`;
 }

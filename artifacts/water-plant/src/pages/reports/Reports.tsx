@@ -244,17 +244,36 @@ function ProductSalesReport() {
     () => db.invoices.where("date").between(fromDate, toDate, true, true).toArray(),
     [fromDate, toDate]
   );
+  const returns = useLiveQuery(
+    () => db.productReturns.where("date").between(fromDate, toDate, true, true).toArray(),
+    [fromDate, toDate]
+  );
+  const products = useLiveQuery(() => db.products.toArray());
+  const costMap = new Map((products || []).filter((p) => p.id).map((p) => [p.id!, p.costPrice || 0]));
 
   type SaleRow = { qty: number; revenue: number; cost: number };
   const byProduct: Record<string, SaleRow> = {};
+  const keyFor = (item: { productName?: string; bottleSize?: BottleSize }) =>
+    item.productName || (item.bottleSize ? BOTTLE_LABELS[item.bottleSize] : "Unknown");
 
   (invoices || []).forEach((inv) => {
     inv.items.forEach((item) => {
-      const key = item.productName || (item.bottleSize ? BOTTLE_LABELS[item.bottleSize] : "Unknown");
+      const key = keyFor(item);
       if (!byProduct[key]) byProduct[key] = { qty: 0, revenue: 0, cost: 0 };
       byProduct[key].qty += item.quantity;
       byProduct[key].revenue += item.amount;
       byProduct[key].cost += item.quantity * (item.costPrice || 0);
+    });
+  });
+
+  // Subtract returned goods (qty, credit, and reversed COGS) from each product
+  (returns || []).forEach((r) => {
+    r.items.forEach((item) => {
+      const key = keyFor(item);
+      if (!byProduct[key]) byProduct[key] = { qty: 0, revenue: 0, cost: 0 };
+      byProduct[key].qty -= item.quantity;
+      byProduct[key].revenue -= item.credit;
+      byProduct[key].cost -= item.quantity * (item.productId ? (costMap.get(item.productId) || 0) : 0);
     });
   });
 
@@ -344,9 +363,24 @@ function ProfitLossReport() {
     () => db.expenses.where("date").between(fromDate, toDate, true, true).toArray(),
     [fromDate, toDate]
   );
+  const returns = useLiveQuery(
+    () => db.productReturns.where("date").between(fromDate, toDate, true, true).toArray(),
+    [fromDate, toDate]
+  );
+  const products = useLiveQuery(() => db.products.toArray());
 
-  const totalRevenue = (invoices || []).reduce((s, inv) => s + inv.netAmount, 0);
-  const totalCost = (invoices || []).flatMap((inv) => inv.items).reduce((s, item) => s + item.quantity * (item.costPrice || 0), 0);
+  // productId → cost price (to reverse COGS on returned goods)
+  const costMap = new Map((products || []).filter((p) => p.id).map((p) => [p.id!, p.costPrice || 0]));
+
+  const grossRevenue = (invoices || []).reduce((s, inv) => s + inv.netAmount, 0);
+  const grossCost = (invoices || []).flatMap((inv) => inv.items).reduce((s, item) => s + item.quantity * (item.costPrice || 0), 0);
+
+  // Returns reduce both revenue (credit given back) and COGS (goods back in stock)
+  const returnsCredit = (returns || []).reduce((s, r) => s + r.totalCredit, 0);
+  const returnsCost = (returns || []).flatMap((r) => r.items).reduce((s, item) => s + item.quantity * (item.productId ? (costMap.get(item.productId) || 0) : 0), 0);
+
+  const totalRevenue = grossRevenue - returnsCredit;
+  const totalCost = grossCost - returnsCost;
   const grossProfit = totalRevenue - totalCost;
   const totalExpenses = (expenses || []).reduce((s, e) => s + e.amount, 0);
   const netProfit = grossProfit - totalExpenses;
@@ -390,7 +424,17 @@ function ProfitLossReport() {
       <Card>
         <CardContent className="pt-4 space-y-2">
           <div className="flex justify-between text-sm">
-            <span className="text-muted-foreground">Revenue</span>
+            <span className="text-muted-foreground">Gross Sales</span>
+            <span className="font-medium">{formatPKR(grossRevenue)}</span>
+          </div>
+          {returnsCredit > 0 && (
+            <div className="flex justify-between text-sm">
+              <span className="text-muted-foreground">Less: Returns</span>
+              <span className="text-destructive font-medium">- {formatPKR(returnsCredit)}</span>
+            </div>
+          )}
+          <div className="flex justify-between text-sm">
+            <span className="text-muted-foreground">Net Revenue</span>
             <span className="font-medium">{formatPKR(totalRevenue)}</span>
           </div>
           <div className="flex justify-between text-sm">
@@ -790,9 +834,19 @@ function CustomerLedgerReport() {
 
   const customer = (customers || []).find((c) => c.id === selectedCustomer);
 
+  const invoiceUnpaid = (i: import("@/lib/types").Invoice) =>
+    i.netAmount - (i.paidAmount ?? (i.paymentType === "cash" ? i.netAmount : 0));
+
   const filtInvoices = (invoices || []).filter((i) => i.date >= fromDate && i.date <= toDate);
   const filtPayments = (payments || []).filter((p) => p.date >= fromDate && p.date <= toDate);
   const filtReturns = (returns || []).filter((r) => r.date >= fromDate && r.date <= toDate);
+
+  // Opening balance = everything BEFORE fromDate, so a customer's older dues
+  // carry into the selected period instead of the ledger starting at zero.
+  const openingBalance =
+    (invoices || []).filter((i) => i.date < fromDate).reduce((s, i) => s + invoiceUnpaid(i), 0) -
+    (payments || []).filter((p) => p.date < fromDate).reduce((s, p) => s + p.amount, 0) -
+    (returns || []).filter((r) => r.date < fromDate).reduce((s, r) => s + r.totalCredit, 0);
 
   type LedgerRow = { date: string; type: string; description: string; debit: number; credit: number; };
   const rows: LedgerRow[] = [
@@ -806,10 +860,11 @@ function CustomerLedgerReport() {
     ...filtReturns.map((r) => ({ date: r.date, type: "Return", description: `Return (${r.items.length} items)`, debit: 0, credit: r.totalCredit })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
-  let running = 0;
+  let running = openingBalance;
   const totalDebit = rows.reduce((s, r) => s + r.debit, 0);
   const totalCredit = rows.reduce((s, r) => s + r.credit, 0);
-  const balance = totalDebit - totalCredit;
+  // Net balance includes the opening balance carried forward.
+  const balance = openingBalance + totalDebit - totalCredit;
 
   return (
     <div className="space-y-4">
@@ -862,7 +917,17 @@ function CustomerLedgerReport() {
                 <th className="text-right py-2.5 px-3 text-xs font-semibold">Balance</th>
               </tr></thead>
               <tbody>
-                {rows.length === 0 ? (
+                {openingBalance !== 0 && (
+                  <tr className="border-b bg-muted/30">
+                    <td className="py-2 px-3 text-muted-foreground">—</td>
+                    <td className="py-2 px-3"><Badge variant="outline" className="text-xs">Opening</Badge></td>
+                    <td className="py-2 px-3 font-medium">Opening Balance (pichhla)</td>
+                    <td className="py-2 px-3 text-right text-destructive font-medium">{openingBalance > 0 ? formatPKR(openingBalance) : "—"}</td>
+                    <td className="py-2 px-3 text-right text-green-600 font-medium">{openingBalance < 0 ? formatPKR(Math.abs(openingBalance)) : "—"}</td>
+                    <td className={`py-2 px-3 text-right font-semibold ${openingBalance > 0 ? "text-destructive" : "text-green-600"}`}>{formatPKR(Math.abs(openingBalance))}</td>
+                  </tr>
+                )}
+                {rows.length === 0 && openingBalance === 0 ? (
                   <tr><td colSpan={6} className="py-6 text-center text-muted-foreground">No transactions found for this period</td></tr>
                 ) : (
                   rows.map((r, i) => {
