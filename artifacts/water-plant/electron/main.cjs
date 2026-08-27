@@ -131,6 +131,29 @@ function saveLicense(data) {
   fs.writeFileSync(getLicensePath(), JSON.stringify(data), "utf8");
 }
 
+// ─── Trial registry (survives deleting the data folder) ──────────────────────
+// Stored in the OS roaming profile, NOT next to the .exe, so deleting the
+// WaterPlantData folder cannot hand the user a fresh trial. Keyed by machine id.
+function getMarkerPath() {
+  return path.join(app.getPath("appData"), "WPMSecure", "reg.dat");
+}
+function readMarker() {
+  try {
+    return JSON.parse(fs.readFileSync(getMarkerPath(), "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function writeMarker(map) {
+  try {
+    const dir = path.dirname(getMarkerPath());
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(getMarkerPath(), JSON.stringify(map), "utf8");
+  } catch {
+    /* non-fatal */
+  }
+}
+
 function checkActivation() {
   // Bypass only in a real (unpackaged) dev run — a shipped .exe can't be
   // unlocked just by setting NODE_ENV=development.
@@ -163,8 +186,17 @@ function checkActivation() {
 
   // 3) Trial → enforce expiry + detect clock roll-back.
   const now = Date.now();
-  const expiresAt = Number(license.expiresAt) || 0;
-  const lastSeen = Number(license.lastSeen) || 0;
+  const marker = readMarker();
+  const prior = marker[idForCode];
+
+  // Take the strongest evidence from both the license file and the registry,
+  // so editing/deleting the license file cannot extend the trial.
+  let expiresAt = Number(license.expiresAt) || 0;
+  let lastSeen = Number(license.lastSeen) || 0;
+  if (prior) {
+    if (prior.expiresAt) expiresAt = expiresAt ? Math.min(expiresAt, prior.expiresAt) : prior.expiresAt;
+    if (prior.lastSeen) lastSeen = Math.max(lastSeen, prior.lastSeen);
+  }
 
   // Clock pushed back beyond tolerance → treat trial as finished.
   if (lastSeen && now < lastSeen - CLOCK_SKEW_MS) {
@@ -175,13 +207,20 @@ function checkActivation() {
     return { activated: false, rawId, displayId, plan, reason: "expired" };
   }
 
-  // Still valid — advance the tamper-detection watermark.
+  // Still valid — advance the tamper-detection watermark in both places.
   const newLastSeen = Math.max(now, lastSeen);
   try {
-    saveLicense({ ...license, lastSeen: newLastSeen });
+    saveLicense({ ...license, expiresAt, lastSeen: newLastSeen });
   } catch {
     /* non-fatal */
   }
+  marker[idForCode] = {
+    plan,
+    activatedAt: prior?.activatedAt || license.activatedAt || now,
+    expiresAt,
+    lastSeen: newLastSeen,
+  };
+  writeMarker(marker);
   const daysLeft = Math.max(0, Math.ceil((expiresAt - now) / 86400000));
   return { activated: true, rawId, displayId, plan, expiresAt, daysLeft };
 }
@@ -201,7 +240,7 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
-      webSecurity: isDev ? true : false,
+      webSecurity: true,
     },
     icon: path.join(__dirname, "../public/icon.png"),
     autoHideMenuBar: true,
@@ -254,13 +293,34 @@ ipcMain.handle("submit-activation", (_event, inputCode) => {
 
   const now = Date.now();
   const days = PLANS[plan].days;
+  let activatedAt = now;
+  let expiresAt = days > 0 ? now + days * 86400000 : null;
+
+  // Trial: if this machine already used a trial, restore its ORIGINAL expiry
+  // instead of granting a fresh window — deleting the data folder no longer
+  // resets the 3 days.
+  if (days > 0) {
+    const marker = readMarker();
+    const prior = marker[idForCode];
+    if (prior && prior.expiresAt) {
+      if (now >= prior.expiresAt) {
+        return { success: false, message: "Trial pehle hi khatam ho chuka hai. Lifetime code ke liye Devoria Tech se rabta karein." };
+      }
+      activatedAt = prior.activatedAt || now;
+      expiresAt = prior.expiresAt;
+    } else {
+      marker[idForCode] = { plan, activatedAt, expiresAt, lastSeen: now };
+      writeMarker(marker);
+    }
+  }
+
   const license = {
     machineId: activationStatus.rawId,
     code: inputCode,
     plan,
-    activatedAt: now,
+    activatedAt,
     lastSeen: now,
-    expiresAt: days > 0 ? now + days * 86400000 : null,
+    expiresAt,
   };
 
   try {
@@ -269,7 +329,7 @@ ipcMain.handle("submit-activation", (_event, inputCode) => {
     return { success: false, message: "Could not save activation. Please run as administrator." };
   }
 
-  const daysLeft = days > 0 ? days : undefined;
+  const daysLeft = days > 0 ? Math.max(0, Math.ceil((expiresAt - now) / 86400000)) : undefined;
   activationStatus = {
     ...activationStatus,
     activated: true,
@@ -279,6 +339,27 @@ ipcMain.handle("submit-activation", (_event, inputCode) => {
     reason: undefined,
   };
   return { success: true, plan, daysLeft };
+});
+
+// Write an automatic backup next to the data folder; keep the latest 14.
+ipcMain.handle("save-auto-backup", (_event, json) => {
+  try {
+    const dir = path.join(app.getPath("userData"), "backups");
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 10);
+    fs.writeFileSync(path.join(dir, `auto-backup-${stamp}.json`), json, "utf8");
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith("auto-backup-") && f.endsWith(".json"))
+      .sort();
+    while (files.length > 14) {
+      const old = files.shift();
+      try { fs.unlinkSync(path.join(dir, old)); } catch { /* ignore */ }
+    }
+    return { success: true };
+  } catch (e) {
+    return { success: false, message: String((e && e.message) || e) };
+  }
 });
 // ─────────────────────────────────────────────────────────────────────────────
 

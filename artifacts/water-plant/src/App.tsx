@@ -6,6 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
 import { useState, useEffect } from "react";
 
+import { db } from "@/lib/db";
 import Login from "@/pages/Login";
 import Activation from "@/pages/Activation";
 import Dashboard from "@/pages/Dashboard";
@@ -109,12 +110,51 @@ function ActivationGate({ children }: { children: React.ReactNode }) {
 
 const isElectron = !!(window as any).electronAPI;
 
+// Once a day (in the desktop app) write an automatic backup to disk, so data
+// is never lost even if the user forgets to take a manual backup.
+const AUTO_BACKUP_TABLES = [
+  "customers", "emptyStockEntries", "fillingRecords", "invoices", "payments",
+  "productReturns", "canReturns", "expenses", "products", "businessSettings",
+  "consumableStock", "productStockEntries",
+];
+
+function AutoBackup() {
+  useEffect(() => {
+    const api = (window as any).electronAPI;
+    if (!api?.saveAutoBackup) return;
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      if (localStorage.getItem("wp_last_autobackup") === today) return;
+    } catch { /* ignore */ }
+    (async () => {
+      try {
+        const tables: Record<string, unknown[]> = {};
+        for (const t of AUTO_BACKUP_TABLES) {
+          tables[t] = await (db as any)[t].toArray();
+        }
+        const backup = {
+          version: 1,
+          appName: "WaterPlantManager",
+          exportedAt: new Date().toISOString(),
+          tables,
+        };
+        const res = await api.saveAutoBackup(JSON.stringify(backup));
+        if (res?.success) {
+          try { localStorage.setItem("wp_last_autobackup", today); } catch { /* ignore */ }
+        }
+      } catch { /* non-fatal */ }
+    })();
+  }, []);
+  return null;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActivationGate>
           <AuthProvider>
+            <AutoBackup />
             {isElectron ? (
               <WouterRouter hook={useHashLocation}>
                 <AppRoutes />

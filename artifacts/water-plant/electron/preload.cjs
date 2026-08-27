@@ -9,4 +9,5 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   getMachineStatus: () => ipcRenderer.invoke("get-machine-status"),
   submitActivation: (code) => ipcRenderer.invoke("submit-activation", code),
+  saveAutoBackup: (json) => ipcRenderer.invoke("save-auto-backup", json),
 });
